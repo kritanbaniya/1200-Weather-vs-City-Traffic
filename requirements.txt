@@ -2,3 +2,8 @@ requests>=2.32
 pandas>=2.2
 pymysql>=1.1
 python-dotenv>=1.0
+# Modeling (src/ml)
+scikit-learn>=1.6
+statsmodels>=0.14
+scipy>=1.11
+pyarrow>=15

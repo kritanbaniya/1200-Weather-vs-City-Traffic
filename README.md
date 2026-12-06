@@ -147,6 +147,22 @@ python -m src.bulk_load                     # 2025-10-01 .. today minus 5 days
 
 Refreshing Tableau after another pipeline run reads the updated MySQL rows. The dashboards themselves are not in this repository.
 
+## Models
+
+`src/ml/` trains and compares the models from the midpoint deck: the dry-normal
+baseline, Model A (weather regression), Model B (weather plus yesterday's
+traffic), boosted forecasters 1, 6 and 24 hours ahead, and a borough-level VECM.
+It also writes the ranked list of segments where rain costs the most time.
+
+```bash
+python -m src.ml.train --tune --cv
+python -m src.ml.predict --at "2026-11-25 17:00" --horizon 6
+```
+
+Method and assumptions: [docs/ML_MODELS.md](docs/ML_MODELS.md). Latest
+results: [reports/ml/README.md](reports/ml/README.md).
+
 ## What is still open
 
-The course project still needs a locked research question, a regression of weather against delay or speed, an A/B comparison against a model that also uses yesterday’s traffic, three Tableau dashboards, and a recommendation. This branch stops at the joined hourly dataset.
+Three interactive Tableau dashboards, live forecast weather (Open-Meteo
+forecast API) feeding `src.ml.predict`, and the final recommendation.
