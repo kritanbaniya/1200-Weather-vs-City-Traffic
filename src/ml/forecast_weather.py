@@ -1,0 +1,54 @@
+"""Fetch eight hourly forecasts for the Bronx weather point.
+
+Preview from the repo root with `python -m src.ml.forecast_weather`.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+import requests
+
+from src.bulk_load import BOROUGH_POINTS, LOCAL_TZ, WEATHER_VARS, build_weather
+
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+FORECAST_HOURS = 8
+BRONX_POINT = next(point for point in BOROUGH_POINTS if point.borough == "Bronx")
+
+
+def fetch_bronx_forecast() -> pd.DataFrame:
+    """Return eight rows in the historical loader's weather schema."""
+    # One extra timestamp supplies the final hour's totals. Another covers
+    # the duplicate local hour that build_weather drops at fall-back.
+    response = requests.get(
+        FORECAST_URL,
+        params={
+            "latitude": BRONX_POINT.latitude,
+            "longitude": BRONX_POINT.longitude,
+            "hourly": ",".join(WEATHER_VARS),
+            "forecast_hours": FORECAST_HOURS + 2,
+            "timezone": "GMT",
+            "temperature_unit": "celsius",
+            "precipitation_unit": "mm",
+            "wind_speed_unit": "kmh",
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    hourly = response.json()["hourly"]
+    utc = pd.to_datetime(hourly["time"], utc=True).sort_values()
+    if len(utc) < FORECAST_HOURS + 1 or not utc.equals(
+        pd.date_range(utc[0], periods=len(utc), freq="h")
+    ):
+        raise RuntimeError("Open-Meteo returned too few or nonconsecutive forecast hours")
+
+    local = utc.tz_convert(LOCAL_TZ)
+    weather = build_weather(BRONX_POINT.point_id, hourly, local[0].date(), local[-1].date())
+    # The last UTC sample has no following end-of-hour total.
+    complete = weather.loc[weather["hour_start"] < local[-1].tz_localize(None)]
+    if len(complete) < FORECAST_HOURS:
+        raise RuntimeError("Open-Meteo returned fewer than eight aligned forecast hours")
+    return complete.head(FORECAST_HOURS)
+
+
+if __name__ == "__main__":
+    print(fetch_bronx_forecast().to_string(index=False))
