@@ -2,6 +2,7 @@
 
     python -m src.ml.predict_model_a
     python -m src.ml.predict_model_a --all-roads --csv outputs/ml/model_a_forecasts.csv
+    python -m src.ml.predict_model_a --mysql
 """
 
 from __future__ import annotations
@@ -11,9 +12,11 @@ from pathlib import Path
 
 import joblib
 import pandas as pd
+import pymysql
 from requests import RequestException
 
-from src.bulk_load import BOROUGH_POINTS, WeatherPoint
+from src.bulk_load import BOROUGH_POINTS, WeatherPoint, connect, schema_statements
+from src.config import PROJECT_ROOT, Settings
 from src.ml import data
 from src.ml.features import apply_normals, join_weather, weather_features
 from src.ml.forecast_weather import BRONX_POINT, LOCAL_TZ, fetch_point_forecast
@@ -21,6 +24,12 @@ from src.ml.train import OUTPUT_DIR
 
 LINK_ID = "4616253"
 MODEL_PATH = OUTPUT_DIR / "models" / "ols_models.joblib"
+MYSQL_SCHEMA = PROJECT_ROOT / "sql" / "model_a_forecast_schema.sql"
+MYSQL_INSERT = """
+INSERT INTO model_a_forecasts
+    (generated_at_utc, link_id, forecast_time_ny, predicted_speed_mph, dry_weather_baseline_mph)
+VALUES (%s, %s, %s, %s, %s)
+"""
 REQUIRED_WEATHER = (
     "rain_level", "precip_mm", "precip_prev3h", "snowfall_cm",
     "snow_24h", "temperature_c", "wind_kmh",
@@ -75,7 +84,7 @@ def forecast_rows(links, at, weather, bundle):
     return apply_normals(join_weather(rows, weather), bundle["normals"])
 
 
-def export_forecasts(links, at, now, bundle, destination):
+def score_all_roads(links, at, now, bundle):
     points = {point.point_id: point for point in BOROUGH_POINTS}
     skipped = []
     exports = []
@@ -115,10 +124,11 @@ def export_forecasts(links, at, now, bundle, destination):
             exports.append(rows[EXPORT_COLUMNS])
 
     result = pd.concat(exports, ignore_index=True) if exports else pd.DataFrame(columns=EXPORT_COLUMNS)
-    result = result.sort_values(["borough", "link_id"])
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    result.to_csv(destination, index=False)
-    print(f"Model A target {timestamp} | Exported {len(result)} roads to {destination}")
+    return result.sort_values(["borough", "link_id"]), skipped
+
+
+def report_forecasts(result, skipped, at, destination):
+    print(f"Model A target {at.tz_localize(LOCAL_TZ).isoformat()} | Exported {len(result)} roads to {destination}")
     for borough, count in result.groupby("borough").size().items():
         print(f"  {borough}: {count}")
     print(f"Skipped roads: {len(skipped)}")
@@ -128,9 +138,36 @@ def export_forecasts(links, at, now, bundle, destination):
         raise SystemExit("No roads had enough inputs for a Model A forecast.")
 
 
+def export_forecasts(links, at, now, bundle, destination):
+    result, skipped = score_all_roads(links, at, now, bundle)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    result.to_csv(destination, index=False)
+    report_forecasts(result, skipped, at, destination)
+
+
+def publish_mysql(result: pd.DataFrame, at: pd.Timestamp, now: pd.Timestamp, settings: Settings) -> None:
+    generated = now.tz_convert("UTC").tz_localize(None).to_pydatetime(warn=False)
+    target = at.to_pydatetime()
+    batch = [
+        (generated, row.link_id, target, float(row.predicted_speed_mph), float(row.dry_weather_baseline_mph))
+        for row in result.itertuples(index=False)
+    ]
+    connection = connect(settings)
+    try:
+        with connection.cursor() as cursor:
+            for statement in schema_statements(MYSQL_SCHEMA):
+                cursor.execute(statement)
+            cursor.executemany(MYSQL_INSERT, batch)
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--all-roads", action="store_true", help="forecast all supported roads in the link cache")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--all-roads", action="store_true", help="forecast all supported roads in the link cache")
+    mode.add_argument("--mysql", action="store_true", help="load roads from MySQL and publish the forecast there")
     parser.add_argument("--csv", type=Path, help="write the all-roads forecast to this CSV")
     args = parser.parse_args()
     if args.all_roads != (args.csv is not None):
@@ -145,10 +182,24 @@ def main() -> None:
     if getattr(model, "with_traffic", None) is not False or bundle["normals"] is None:
         raise SystemExit(f"Expected a weather-only Model A and fitted normals in {MODEL_PATH}")
 
-    links = pd.read_parquet(data.CACHE_DIR / "links.parquet")
-    links["link_id"] = links["link_id"].astype("string").str.strip()
     now = pd.Timestamp.now(tz=LOCAL_TZ)
     at = next_target(now)
+    if args.mysql:
+        settings = Settings.from_env()
+        try:
+            links = data.load_links_from_mysql(settings)
+            result, skipped = score_all_roads(links, at, now, bundle)
+            if not result.empty:
+                publish_mysql(result, at, now, settings)
+        except pymysql.MySQLError as error:
+            raise SystemExit(
+                f"MySQL at {settings.mysql_host}:{settings.mysql_port}/{settings.mysql_database}: {error}"
+            ) from error
+        report_forecasts(result, skipped, at, "vw_model_a_forecasts_current")
+        return
+
+    links = pd.read_parquet(data.CACHE_DIR / "links.parquet")
+    links["link_id"] = links["link_id"].astype("string").str.strip()
     if args.all_roads:
         export_forecasts(links, at, now, bundle, args.csv)
         return

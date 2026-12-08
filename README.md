@@ -192,6 +192,46 @@ Every row uses the same New York target time, including its UTC offset. The
 command fetches weather once per configured weather point and reports borough
 totals and any skipped roads.
 
+### Dashboard 2: publish Model A forecasts to MySQL
+
+From a fresh checkout, set up Python and copy the database settings template:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt "PyMySQL[rsa]"
+cp .env.example .env
+```
+
+In `.env`, set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and
+`MYSQL_PASSWORD` for your MySQL server. For a new local database, follow the
+[MySQL setup guide](docs/MYSQL_SETUP.md). If `dot_links` is missing or empty,
+run the traffic loader against the configured database to populate road
+metadata from NYC DOT. This example loads one week of link metadata and hourly
+traffic. Use a wider date range if more links are needed.
+
+```bash
+python -m src.bulk_load --traffic-only --start 2026-11-24 --end 2026-11-30
+```
+
+Place Arsh’s fitted bundle at `outputs/ml/models/ols_models.joblib`, then run:
+
+```bash
+python -m src.ml.predict_model_a --mysql
+```
+
+The MySQL account needs permission to read `dot_links`, create the forecast
+table and create or replace its view, and insert forecasts. The command fetches
+fresh Open-Meteo weather for the next eligible weekday at 8 a.m. New York time.
+It writes forecasts directly to MySQL without CSV, Parquet, or recent traffic
+readings.
+
+In Tableau, connect to `vw_model_a_forecasts_current` and join on `link_id`.
+Use `forecast_time_ny` for the New York target time, `predicted_speed_mph` for
+the forecast, `dry_weather_baseline_mph` for comparison, and `generated_at_utc`
+for the run time. The view shows one row per scored road from the latest
+published run.
+
 ## What is still open
 
 Three interactive Tableau dashboards, live forecast weather (Open-Meteo

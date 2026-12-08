@@ -107,6 +107,11 @@ def load_tables(refresh: bool = False, cache_dir: Path = CACHE_DIR) -> dict[str,
     return tables
 
 
+def load_links_from_mysql(settings: Settings) -> pd.DataFrame:
+    """Read road metadata directly, without consulting the Parquet cache."""
+    return _coerce("links", _query(LINKS_SQL, settings))
+
+
 def _coerce(name: str, df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     if "hour_start" in df:

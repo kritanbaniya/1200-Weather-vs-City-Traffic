@@ -70,3 +70,52 @@ class ModelADemoTests(unittest.TestCase):
         self.assertEqual(result["forecast_time_ny"].unique().tolist(), ["2026-12-08T08:00:00-05:00"])
         self.assertEqual(result["predicted_speed_mph"].tolist(), [41.0] * 3)
         self.assertIn("4 | D | Bronx | missing or unsupported weather_point_id", output.getvalue())
+
+    def test_mysql_mode_loads_links_and_publishes_without_cache_files(self):
+        links = pd.DataFrame({
+            "link_id": ["4616253"], "link_name": ["CBE E Taylor Avenue"],
+            "borough": ["Bronx"], "weather_point_id": [1],
+        })
+        now = pd.Timestamp("2026-12-07 23:30", tz=demo.LOCAL_TZ)
+        utc = pd.date_range("2026-12-07 13:00", periods=27, freq="h")
+        hourly = {"time": utc.strftime("%Y-%m-%dT%H:%M").tolist()}
+        hourly.update({field: [0.0] * len(utc) for field in WEATHER_VARS})
+        model = Mock(with_traffic=False)
+        model.predict.return_value = [42.5]
+        settings = demo.Settings()
+        with (
+            patch("sys.argv", ["predict_model_a", "--mysql"]),
+            patch.object(demo, "MODEL_PATH") as path,
+            patch.object(demo.joblib, "load", return_value={"model_a": model, "normals": object()}),
+            patch.object(demo.Settings, "from_env", return_value=settings),
+            patch.object(demo.data, "_query", return_value=links) as query,
+            patch.object(pd.Timestamp, "now", return_value=now),
+            patch("src.ml.forecast_weather.requests.get",
+                  return_value=Mock(json=lambda: {"hourly": hourly})) as weather_request,
+            patch.object(demo, "apply_normals", side_effect=lambda rows, _: rows.assign(normal_wk=41.0)),
+            patch.object(demo, "connect") as connect,
+            patch.object(pd, "read_parquet", side_effect=AssertionError("Parquet read")),
+            patch.object(pd.DataFrame, "to_csv", side_effect=AssertionError("CSV write")),
+            patch.object(pd.DataFrame, "to_parquet", side_effect=AssertionError("Parquet write")),
+            redirect_stdout(io.StringIO()),
+        ):
+            path.is_file.return_value = True
+            demo.main()
+
+        query.assert_called_once_with(demo.data.LINKS_SQL, settings)
+        weather_request.assert_called_once()
+        self.assertEqual(weather_request.call_args.args[0], "https://api.open-meteo.com/v1/forecast")
+        self.assertEqual(model.predict.call_args.args[0]["snow_24h"].tolist(), [0.0])
+        connect.assert_called_once_with(settings)
+        connection = connect.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+        self.assertTrue(any("VIEW vw_model_a_forecasts_current" in call.args[0]
+                            for call in cursor.execute.call_args_list))
+        sql, batch = cursor.executemany.call_args.args
+        self.assertEqual(sql, demo.MYSQL_INSERT)
+        generated, link, target, predicted, baseline = batch[0]
+        self.assertEqual(generated, pd.Timestamp("2026-12-08 04:30").to_pydatetime())
+        self.assertEqual(target, pd.Timestamp("2026-12-08 08:00").to_pydatetime())
+        self.assertEqual((link, predicted, baseline), ("4616253", 42.5, 41.0))
+        connection.commit.assert_called_once()
+        connection.close.assert_called_once()
