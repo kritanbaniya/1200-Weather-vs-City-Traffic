@@ -8,7 +8,7 @@ from __future__ import annotations
 import pandas as pd
 import requests
 
-from src.bulk_load import BOROUGH_POINTS, LOCAL_TZ, WEATHER_VARS, build_weather
+from src.bulk_load import BOROUGH_POINTS, LOCAL_TZ, WEATHER_VARS, WeatherPoint, build_weather
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 FORECAST_HOURS = 8
@@ -18,6 +18,12 @@ BRONX_POINT = next(point for point in BOROUGH_POINTS if point.borough == "Bronx"
 def fetch_bronx_forecast(
     *, forecast_hours: int = FORECAST_HOURS, past_hours: int = 0
 ) -> pd.DataFrame:
+    return fetch_point_forecast(BRONX_POINT, forecast_hours=forecast_hours, past_hours=past_hours)
+
+
+def fetch_point_forecast(
+    point: WeatherPoint, *, forecast_hours: int = FORECAST_HOURS, past_hours: int = 0
+) -> pd.DataFrame:
     """Return hourly weather starting `past_hours` before the current hour."""
     hours = past_hours + forecast_hours
     history = {"past_hours": past_hours} if past_hours else {}
@@ -26,8 +32,8 @@ def fetch_bronx_forecast(
     response = requests.get(
         FORECAST_URL,
         params={
-            "latitude": BRONX_POINT.latitude,
-            "longitude": BRONX_POINT.longitude,
+            "latitude": point.latitude,
+            "longitude": point.longitude,
             "hourly": ",".join(WEATHER_VARS),
             "forecast_hours": forecast_hours + 2,
             **history,
@@ -47,7 +53,7 @@ def fetch_bronx_forecast(
         raise RuntimeError("Open-Meteo returned too few or nonconsecutive forecast hours")
 
     local = utc.tz_convert(LOCAL_TZ)
-    weather = build_weather(BRONX_POINT.point_id, hourly, local[0].date(), local[-1].date())
+    weather = build_weather(point.point_id, hourly, local[0].date(), local[-1].date())
     # The last UTC sample has no following end-of-hour total.
     complete = weather.loc[weather["hour_start"] < local[-1].tz_localize(None)]
     if len(complete) < hours:

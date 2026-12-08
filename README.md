@@ -181,6 +181,17 @@ at 8 a.m. New York time, skipping project holidays. It prints the predicted spee
 and the fitted dry-weather baseline in mph for comparison. It can run without
 recent NYC DOT readings.
 
+To export Model A forecasts for all supported roads in `data/cache/links.parquet`,
+use the same model bundle and run:
+
+```bash
+python -m src.ml.predict_model_a --all-roads --csv outputs/ml/model_a_forecasts.csv
+```
+
+Every row uses the same New York target time, including its UTC offset. The
+command fetches weather once per configured weather point and reports borough
+totals and any skipped roads.
+
 ## What is still open
 
 Three interactive Tableau dashboards, live forecast weather (Open-Meteo

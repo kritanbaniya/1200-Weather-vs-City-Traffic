@@ -1,16 +1,22 @@
-"""Predict the next weekday's 8 a.m. Bronx speed with Arsh's Model A.
+"""Predict next weekday's 8 a.m. road speeds with Arsh's Model A.
 
     python -m src.ml.predict_model_a
+    python -m src.ml.predict_model_a --all-roads --csv outputs/ml/model_a_forecasts.csv
 """
 
 from __future__ import annotations
 
+import argparse
+from pathlib import Path
+
 import joblib
 import pandas as pd
+from requests import RequestException
 
+from src.bulk_load import BOROUGH_POINTS, WeatherPoint
 from src.ml import data
 from src.ml.features import apply_normals, join_weather, weather_features
-from src.ml.forecast_weather import BRONX_POINT, LOCAL_TZ, fetch_bronx_forecast
+from src.ml.forecast_weather import BRONX_POINT, LOCAL_TZ, fetch_point_forecast
 from src.ml.train import OUTPUT_DIR
 
 LINK_ID = "4616253"
@@ -19,6 +25,10 @@ REQUIRED_WEATHER = (
     "rain_level", "precip_mm", "precip_prev3h", "snowfall_cm",
     "snow_24h", "temperature_c", "wind_kmh",
 )
+EXPORT_COLUMNS = [
+    "link_id", "link_name", "borough", "forecast_time_ny",
+    "predicted_speed_mph", "dry_weather_baseline_mph",
+]
 
 
 def next_target(now: pd.Timestamp) -> pd.Timestamp:
@@ -30,26 +40,27 @@ def next_target(now: pd.Timestamp) -> pd.Timestamp:
     return candidates.loc[candidates["hour_start"].gt(local) & candidates["is_offday"].eq(0), "hour_start"].iloc[0]
 
 
-def model_a_weather(at: pd.Timestamp, now: pd.Timestamp) -> pd.DataFrame:
+def model_a_weather(at: pd.Timestamp, now: pd.Timestamp, point: WeatherPoint = BRONX_POINT) -> pd.DataFrame:
     expected = pd.date_range(end=at, periods=24, freq="h")
     current_utc = now.tz_convert("UTC").floor("h")
     start_utc = expected[0].tz_localize(LOCAL_TZ).tz_convert("UTC")
     target_utc = at.tz_localize(LOCAL_TZ).tz_convert("UTC")
-    weather = fetch_bronx_forecast(
+    weather = fetch_point_forecast(
+        point,
         past_hours=max(0, (current_utc - start_utc) // pd.Timedelta("1h") + 1),
         forecast_hours=(target_utc - current_utc) // pd.Timedelta("1h") + 1,
     )
-    bronx = weather.loc[weather["point_id"].eq(BRONX_POINT.point_id)].set_index("hour_start")
-    missing = expected.difference(bronx.index)
+    point_weather = weather.loc[weather["point_id"].eq(point.point_id)].set_index("hour_start")
+    missing = expected.difference(point_weather.index)
     if len(missing):
-        raise SystemExit(f"Missing Bronx weather hours for Model A: {', '.join(missing.astype(str))}")
+        raise SystemExit(f"Missing {point.borough} weather hours for Model A: {', '.join(missing.astype(str))}")
 
-    window = bronx.loc[expected].rename_axis("hour_start")
+    window = point_weather.loc[expected].rename_axis("hour_start")
     # The rolling builders accept partial sums, so check raw lookback inputs first.
     if (window["snowfall_cm"].isna().any()
             or window["precipitation_mm"].tail(4).isna().any()
             or window.iloc[-1][["temperature_c", "wind_speed_kmh"]].isna().any()):
-        raise SystemExit(f"Incomplete Bronx weather values for Model A at {at} (New York time).")
+        raise SystemExit(f"Incomplete {point.borough} weather values for Model A at {at} (New York time).")
     features = weather_features(window.reset_index())
     target = features.loc[features["hour_start"].eq(at)]
     if len(target) != 1 or target[list(REQUIRED_WEATHER)].isna().any(axis=None):
@@ -57,7 +68,74 @@ def model_a_weather(at: pd.Timestamp, now: pd.Timestamp) -> pd.DataFrame:
     return target
 
 
+def forecast_rows(links, at, weather, bundle):
+    rows = data.add_calendar(links.assign(
+        hour_start=at, avg_speed_mph=float("nan"), road_type=links["link_name"].map(data.road_type)
+    ))
+    return apply_normals(join_weather(rows, weather), bundle["normals"])
+
+
+def export_forecasts(links, at, now, bundle, destination):
+    points = {point.point_id: point for point in BOROUGH_POINTS}
+    skipped = []
+    exports = []
+    timestamp = at.tz_localize(LOCAL_TZ).isoformat()
+
+    def skip(rows, reason):
+        skipped.extend(
+            f"{row.link_id} | {row.link_name} | {row.borough} | {reason}"
+            for row in rows.itertuples(index=False)
+        )
+
+    missing_metadata = (
+        links[["link_id", "link_name", "borough"]].isna().any(axis=1)
+        | links[["link_id", "link_name", "borough"]].eq("").any(axis=1)
+    )
+    duplicates = links["link_id"].duplicated(keep=False) & ~missing_metadata
+    skip(links.loc[missing_metadata], "missing link metadata")
+    skip(links.loc[duplicates], "duplicate link_id in metadata")
+    links = links.loc[~(missing_metadata | duplicates)]
+    supported = links["weather_point_id"].isin(points)
+    skip(links.loc[~supported], "missing or unsupported weather_point_id")
+
+    for point_id, roads in links.loc[supported].groupby("weather_point_id", sort=True):
+        try:
+            weather = model_a_weather(at, now, points[point_id])
+        except (SystemExit, RequestException, RuntimeError) as error:
+            skip(roads, str(error))
+            continue
+        rows = forecast_rows(roads, at, weather, bundle)
+        usable = rows["normal_wk"].notna()
+        skip(rows.loc[~usable], "no fitted dry-weather baseline")
+        if usable.any():
+            rows = rows.loc[usable].copy()
+            rows["forecast_time_ny"] = timestamp
+            rows["predicted_speed_mph"] = bundle["model_a"].predict(rows)
+            rows["dry_weather_baseline_mph"] = rows["normal_wk"]
+            exports.append(rows[EXPORT_COLUMNS])
+
+    result = pd.concat(exports, ignore_index=True) if exports else pd.DataFrame(columns=EXPORT_COLUMNS)
+    result = result.sort_values(["borough", "link_id"])
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    result.to_csv(destination, index=False)
+    print(f"Model A target {timestamp} | Exported {len(result)} roads to {destination}")
+    for borough, count in result.groupby("borough").size().items():
+        print(f"  {borough}: {count}")
+    print(f"Skipped roads: {len(skipped)}")
+    for line in skipped:
+        print(f"  {line}")
+    if result.empty:
+        raise SystemExit("No roads had enough inputs for a Model A forecast.")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all-roads", action="store_true", help="forecast all supported roads in the link cache")
+    parser.add_argument("--csv", type=Path, help="write the all-roads forecast to this CSV")
+    args = parser.parse_args()
+    if args.all_roads != (args.csv is not None):
+        parser.error("--all-roads and --csv must be used together")
+
     if not MODEL_PATH.is_file():
         raise SystemExit(f"Missing Model A bundle: {MODEL_PATH}")
     bundle = joblib.load(MODEL_PATH)
@@ -68,15 +146,18 @@ def main() -> None:
         raise SystemExit(f"Expected a weather-only Model A and fitted normals in {MODEL_PATH}")
 
     links = pd.read_parquet(data.CACHE_DIR / "links.parquet")
-    link = links.loc[links["link_id"].astype(str).eq(LINK_ID) &
+    links["link_id"] = links["link_id"].astype("string").str.strip()
+    now = pd.Timestamp.now(tz=LOCAL_TZ)
+    at = next_target(now)
+    if args.all_roads:
+        export_forecasts(links, at, now, bundle, args.csv)
+        return
+
+    link = links.loc[links["link_id"].eq(LINK_ID) &
                      links["weather_point_id"].eq(BRONX_POINT.point_id)].copy()
     if len(link) != 1:
         raise SystemExit(f"Expected one metadata row for Bronx link {LINK_ID}.")
-    link["road_type"] = link["link_name"].map(data.road_type)
-    now = pd.Timestamp.now(tz=LOCAL_TZ)
-    at = next_target(now)
-    row = data.add_calendar(link.assign(hour_start=at, avg_speed_mph=float("nan")))
-    row = apply_normals(join_weather(row, model_a_weather(at, now)), bundle["normals"])
+    row = forecast_rows(link, at, model_a_weather(at, now), bundle)
     baseline = row["normal_wk"].iloc[0]
     if pd.isna(baseline):
         raise SystemExit(f"No fitted dry-weather baseline for Bronx link {LINK_ID} at {at}.")

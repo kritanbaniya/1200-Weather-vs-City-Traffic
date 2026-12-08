@@ -1,4 +1,8 @@
+import io
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import pandas as pd
@@ -34,6 +38,35 @@ class ModelADemoTests(unittest.TestCase):
         now = pd.Timestamp("2026-12-07 23:30", tz=demo.LOCAL_TZ)
         at = demo.next_target(now)
         incomplete = pd.DataFrame({"point_id": [1], "hour_start": [at]})
-        with patch.object(demo, "fetch_bronx_forecast", return_value=incomplete):
+        with patch.object(demo, "fetch_point_forecast", return_value=incomplete):
             with self.assertRaisesRegex(SystemExit, "Missing Bronx weather hours"):
                 demo.model_a_weather(at, now)
+
+    def test_export_uses_one_weather_request_per_point_and_reports_skips(self):
+        now = pd.Timestamp("2026-12-07 23:30", tz=demo.LOCAL_TZ)
+        at = demo.next_target(now)
+        links = pd.DataFrame({
+            "link_id": ["1", "2", "3", "4"],
+            "link_name": ["A", "B", "C", "D"],
+            "borough": ["Bronx", "Bronx", "Manhattan", "Bronx"],
+            "weather_point_id": [1, 1, 2, 99],
+        })
+        bundle = {"model_a": Mock()}
+        bundle["model_a"].predict.side_effect = lambda rows: rows["normal_wk"] + 1
+        output = io.StringIO()
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(demo, "model_a_weather") as weather,
+            patch.object(demo, "forecast_rows", side_effect=lambda rows, *_: rows.assign(normal_wk=40.0)),
+            redirect_stdout(output),
+        ):
+            destination = Path(directory) / "forecasts.csv"
+            demo.export_forecasts(links, at, now, bundle, destination)
+            result = pd.read_csv(destination, dtype={"link_id": str})
+
+        self.assertEqual([call.args[2].point_id for call in weather.call_args_list], [1, 2])
+        self.assertEqual(result.columns.tolist(), demo.EXPORT_COLUMNS)
+        self.assertEqual(result["link_id"].tolist(), ["1", "2", "3"])
+        self.assertEqual(result["forecast_time_ny"].unique().tolist(), ["2026-12-08T08:00:00-05:00"])
+        self.assertEqual(result["predicted_speed_mph"].tolist(), [41.0] * 3)
+        self.assertIn("4 | D | Bronx | missing or unsupported weather_point_id", output.getvalue())
