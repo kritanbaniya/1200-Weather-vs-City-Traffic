@@ -162,6 +162,25 @@ python -m src.ml.predict --at "2026-11-25 17:00" --horizon 6
 Method and assumptions: [docs/ML_MODELS.md](docs/ML_MODELS.md). Latest
 results: [reports/ml/README.md](reports/ml/README.md).
 
+### Run the Model A demo
+
+From the repo root, use the `.venv` set up above with `requirements.txt` installed.
+Copy Arsh’s `ols_models.joblib` to `outputs/ml/models/ols_models.joblib`. It must
+contain the fitted `model_a` and `normals`. Copy Arsh’s link metadata export to
+`data/cache/links.parquet`. The demo expects one row for link `4616253` with its
+road name (`link_name`), borough (`Bronx`), and `weather_point_id` of `1`.
+Internet access is required for Open-Meteo.
+
+```bash
+source .venv/bin/activate
+python -m src.ml.predict_model_a
+```
+
+The demo forecasts speed for Bronx link `4616253` at the next upcoming weekday
+at 8 a.m. New York time, skipping project holidays. It prints the predicted speed
+and the fitted dry-weather baseline in mph for comparison. It can run without
+recent NYC DOT readings.
+
 ## What is still open
 
 Three interactive Tableau dashboards, live forecast weather (Open-Meteo
