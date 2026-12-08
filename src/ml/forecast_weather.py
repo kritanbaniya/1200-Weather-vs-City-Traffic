@@ -15,8 +15,12 @@ FORECAST_HOURS = 8
 BRONX_POINT = next(point for point in BOROUGH_POINTS if point.borough == "Bronx")
 
 
-def fetch_bronx_forecast() -> pd.DataFrame:
-    """Return eight rows in the historical loader's weather schema."""
+def fetch_bronx_forecast(
+    *, forecast_hours: int = FORECAST_HOURS, past_hours: int = 0
+) -> pd.DataFrame:
+    """Return hourly weather starting `past_hours` before the current hour."""
+    hours = past_hours + forecast_hours
+    history = {"past_hours": past_hours} if past_hours else {}
     # One extra timestamp supplies the final hour's totals. Another covers
     # the duplicate local hour that build_weather drops at fall-back.
     response = requests.get(
@@ -25,7 +29,8 @@ def fetch_bronx_forecast() -> pd.DataFrame:
             "latitude": BRONX_POINT.latitude,
             "longitude": BRONX_POINT.longitude,
             "hourly": ",".join(WEATHER_VARS),
-            "forecast_hours": FORECAST_HOURS + 2,
+            "forecast_hours": forecast_hours + 2,
+            **history,
             "timezone": "GMT",
             "temperature_unit": "celsius",
             "precipitation_unit": "mm",
@@ -36,7 +41,7 @@ def fetch_bronx_forecast() -> pd.DataFrame:
     response.raise_for_status()
     hourly = response.json()["hourly"]
     utc = pd.to_datetime(hourly["time"], utc=True).sort_values()
-    if len(utc) < FORECAST_HOURS + 1 or not utc.equals(
+    if len(utc) < hours + 1 or not utc.equals(
         pd.date_range(utc[0], periods=len(utc), freq="h")
     ):
         raise RuntimeError("Open-Meteo returned too few or nonconsecutive forecast hours")
@@ -45,9 +50,9 @@ def fetch_bronx_forecast() -> pd.DataFrame:
     weather = build_weather(BRONX_POINT.point_id, hourly, local[0].date(), local[-1].date())
     # The last UTC sample has no following end-of-hour total.
     complete = weather.loc[weather["hour_start"] < local[-1].tz_localize(None)]
-    if len(complete) < FORECAST_HOURS:
-        raise RuntimeError("Open-Meteo returned fewer than eight aligned forecast hours")
-    return complete.head(FORECAST_HOURS)
+    if len(complete) < hours:
+        raise RuntimeError(f"Open-Meteo returned fewer than {hours} aligned weather hours")
+    return complete.head(hours)
 
 
 if __name__ == "__main__":
