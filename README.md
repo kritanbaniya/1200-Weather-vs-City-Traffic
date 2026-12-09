@@ -220,17 +220,28 @@ Place Arsh’s fitted bundle at `outputs/ml/models/ols_models.joblib`, then run:
 python -m src.ml.predict_model_a --mysql
 ```
 
-The MySQL account needs permission to read `dot_links`, create the forecast
-table and create or replace its view, and insert forecasts. The command fetches
+The MySQL account needs permission to read `dot_links`, create and migrate the
+forecast table, create or replace its view, and insert forecasts. The command fetches
 fresh Open-Meteo weather for the next eligible weekday at 8 a.m. New York time.
 It writes forecasts directly to MySQL without CSV, Parquet, or recent traffic
 readings.
 
-In Tableau, connect to `vw_model_a_forecasts_current` and join on `link_id`.
-Use `forecast_time_ny` for the New York target time, `predicted_speed_mph` for
-the forecast, `dry_weather_baseline_mph` for comparison, and `generated_at_utc`
-for the run time. The view shows one row per scored road from the latest
-published run.
+For the next 24 full hours, including overnight and weekends, run:
+
+```bash
+python -m src.ml.predict_model_a --mysql --hours 24
+```
+
+The batch starts at the next top of the hour. The command upgrades existing
+forecast tables in place, preserving earlier forecasts, and publishes each
+batch in one transaction. Omitting `--hours` keeps the weekday 8 a.m. forecast.
+
+In Tableau, connect to `vw_model_a_forecasts_current` and join road metadata on
+`link_id`. The view shows one row per scored road and target hour from the
+latest published run. Use `forecast_time_utc` to distinguish and order hours
+across daylight-saving changes and `forecast_time_ny` for local display.
+The other forecast fields are `predicted_speed_mph`, `dry_weather_baseline_mph`,
+and `generated_at_utc`.
 
 ## What is still open
 

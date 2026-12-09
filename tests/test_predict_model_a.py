@@ -100,6 +100,8 @@ class ModelADemoTests(unittest.TestCase):
             redirect_stdout(io.StringIO()),
         ):
             path.is_file.return_value = True
+            cursor = connect.return_value.cursor.return_value.__enter__.return_value
+            cursor.fetchone.side_effect = [(1,), ("forecast_time_utc", "datetime", "NO")]
             demo.main()
 
         query.assert_called_once_with(demo.data.LINKS_SQL, settings)
@@ -113,9 +115,64 @@ class ModelADemoTests(unittest.TestCase):
                             for call in cursor.execute.call_args_list))
         sql, batch = cursor.executemany.call_args.args
         self.assertEqual(sql, demo.MYSQL_INSERT)
-        generated, link, target, predicted, baseline = batch[0]
+        generated, link, utc, target, predicted, baseline = batch[0]
         self.assertEqual(generated, pd.Timestamp("2026-12-08 04:30").to_pydatetime())
+        self.assertEqual(utc, pd.Timestamp("2026-12-08 13:00").to_pydatetime())
         self.assertEqual(target, pd.Timestamp("2026-12-08 08:00").to_pydatetime())
         self.assertEqual((link, predicted, baseline), ("4616253", 42.5, 41.0))
         connection.commit.assert_called_once()
         connection.close.assert_called_once()
+
+    def test_hourly_batch_preserves_both_fall_back_hours_and_aligns_final_total(self):
+        now = pd.Timestamp("2026-11-01 03:30", tz="UTC")
+        targets = demo.hourly_targets(now, 24)
+        utc = pd.date_range(targets[0] - pd.Timedelta("24h"), periods=50, freq="h")
+        hourly = {"time": utc.strftime("%Y-%m-%dT%H:%M").tolist()}
+        hourly.update({field: list(range(len(utc))) for field in WEATHER_VARS})
+        links = pd.DataFrame({
+            "link_id": ["4362244"], "link_name": ["Queens road"],
+            "borough": ["Queens"], "weather_point_id": [4],
+        })
+        model = Mock()
+        model.predict.side_effect = lambda rows: rows["precip_mm"]
+        with (
+            patch("src.ml.forecast_weather.requests.get",
+                  return_value=Mock(json=lambda: {"hourly": hourly})) as get,
+            patch.object(demo, "apply_normals", side_effect=lambda rows, _: rows.assign(normal_wk=41.0)),
+        ):
+            rows, skipped = demo.score_all_roads(
+                links, targets[0].tz_convert(demo.LOCAL_TZ), now,
+                {"model_a": model, "normals": object()}, targets_utc=targets,
+            )
+        get.assert_called_once()
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(rows), 24)
+        self.assertEqual(rows["forecast_time_ny"].iloc[1:3].tolist(),
+                         ["2026-11-01T01:00:00-04:00", "2026-11-01T01:00:00-05:00"])
+        self.assertEqual(rows["predicted_speed_mph"].iloc[-1], 48)
+        self.assertTrue(model.predict.call_args.args[0]["is_offday"].eq(1).all())
+
+        with patch.object(demo, "connect") as connect:
+            connection = connect.return_value
+            cursor = connection.cursor.return_value.__enter__.return_value
+            cursor.fetchone.side_effect = [(1,), ("forecast_time_utc", "datetime", "NO")]
+            demo.publish_mysql(rows, now, demo.Settings())
+        batch = cursor.executemany.call_args.args[1]
+        self.assertEqual(len({row[2] for row in batch}), 24)
+        self.assertEqual(batch[1][3], batch[2][3])
+        connection.commit.assert_called_once()
+
+    def test_migration_backfills_legacy_target_before_changing_key_and_can_repeat(self):
+        cursor = Mock()
+        cursor.fetchone.side_effect = [None, ("forecast_time_utc", "datetime", "NO")]
+        local = pd.Timestamp("2026-12-08 08:00").to_pydatetime()
+        cursor.fetchall.return_value = [(local,)]
+        demo.migrate_mysql(cursor)
+        first = [call.args for call in cursor.execute.call_args_list]
+        self.assertIn("ADD COLUMN", first[2][0])
+        self.assertIn("UPDATE model_a_forecasts", first[4][0])
+        self.assertEqual(first[4][1], (pd.Timestamp("2026-12-08 13:00").to_pydatetime(), local))
+        self.assertIn("ADD PRIMARY KEY", first[5][0])
+        cursor.execute.reset_mock()
+        demo.migrate_mysql(cursor)
+        self.assertEqual(cursor.execute.call_count, 3)

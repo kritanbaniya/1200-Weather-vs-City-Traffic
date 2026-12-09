@@ -22,7 +22,8 @@ def fetch_bronx_forecast(
 
 
 def fetch_point_forecast(
-    point: WeatherPoint, *, forecast_hours: int = FORECAST_HOURS, past_hours: int = 0
+    point: WeatherPoint, *, forecast_hours: int = FORECAST_HOURS, past_hours: int = 0,
+    timezone: str = LOCAL_TZ,
 ) -> pd.DataFrame:
     """Return hourly weather starting `past_hours` before the current hour."""
     hours = past_hours + forecast_hours
@@ -52,8 +53,8 @@ def fetch_point_forecast(
     ):
         raise RuntimeError("Open-Meteo returned too few or nonconsecutive forecast hours")
 
-    local = utc.tz_convert(LOCAL_TZ)
-    weather = build_weather(point.point_id, hourly, local[0].date(), local[-1].date())
+    local = utc.tz_convert(timezone)
+    weather = build_weather(point.point_id, hourly, local[0].date(), local[-1].date(), timezone=timezone)
     # The last UTC sample has no following end-of-hour total.
     complete = weather.loc[weather["hour_start"] < local[-1].tz_localize(None)]
     if len(complete) < hours:

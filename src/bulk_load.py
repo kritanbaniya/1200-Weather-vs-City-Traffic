@@ -339,7 +339,7 @@ def fetch_weather(
     return pd.concat(frames, ignore_index=True), grids
 
 
-def build_weather(point_id: int, hourly: dict, start: date, end: date) -> pd.DataFrame:
+def build_weather(point_id: int, hourly: dict, start: date, end: date, *, timezone: str = LOCAL_TZ) -> pd.DataFrame:
     df = pd.DataFrame(hourly)
     missing = {"time", *WEATHER_VARS}.difference(df.columns)
     if missing:
@@ -352,7 +352,7 @@ def build_weather(point_id: int, hourly: dict, start: date, end: date) -> pd.Dat
         values = pd.to_numeric(df[source], errors="coerce")
         # A total stamped 15:00 covers 14:00-15:00, so it belongs to hour 14.
         out[column] = values.shift(-1) if preceding_hour_total else values
-    local = out.index.tz_localize("UTC").tz_convert(LOCAL_TZ).tz_localize(None)
+    local = out.index.tz_localize("UTC").tz_convert(timezone).tz_localize(None)
     out = out.reset_index(drop=True)
     out.insert(0, "hour_start", local)
     out.insert(0, "point_id", point_id)
