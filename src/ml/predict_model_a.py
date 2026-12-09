@@ -246,7 +246,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--all-roads", action="store_true", help="forecast all supported roads in the link cache")
     mode.add_argument("--mysql", action="store_true", help="load roads from MySQL and publish the forecast there")
-    parser.add_argument("--hours", type=int, choices=range(1, 25), metavar="1-24",
+    parser.add_argument("--hours", type=int, choices=range(1, 169), metavar="1-168",
                         help="MySQL only: forecast this many full hours from the next hour")
     parser.add_argument("--csv", type=Path, help="write the all-roads forecast to this CSV")
     args = parser.parse_args()
