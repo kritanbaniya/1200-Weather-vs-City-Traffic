@@ -247,3 +247,40 @@ and `generated_at_utc`.
 
 Three interactive Tableau dashboards, live forecast weather (Open-Meteo
 forecast API) feeding `src.ml.predict`, and the final recommendation.
+
+### Dashboard 3: compare Model A and Model B in MySQL
+
+From the repository root, activate the project virtual environment and run:
+
+```bash
+python -m src.ml.publish_ab_evaluation
+```
+
+The command uses the saved `outputs/ml/models/ols_models.joblib` bundle from
+Arsh's backtest. It includes both fitted models and the training-only dry
+normals. Configure the `MYSQL_*` settings in `.env` for the same database used
+by the API bulk loader. The publisher reads `dot_traffic_hourly`, `dot_links`,
+and `weather_point_hourly` directly from MySQL. The account needs SELECT on
+the inputs and CREATE, SELECT, DELETE, and INSERT for `model_ab_evaluation`.
+
+The held-out window is September 1 through November 30, 2026 (New York local
+time), with up to seven extra days read for lag inputs. Each published road-hour
+has a usable observed speed, the dry normal, complete required weather
+observations, and all three Model B traffic features. Those features are the
+same road and hour one day and one week earlier, and the trailing 24-hour mean
+ending 24 hours before the target (at least six usable hours, as in Arsh's
+feature code). Both models score that same set. `hour_start_ny` follows the
+source's New York wall-clock convention, which stores the repeated fall-back
+hour as one road-hour.
+
+A successful rerun replaces the evaluation snapshot in one transaction. The
+command verifies the row count and both MAEs against the scores, then prints
+those MySQL results and a sample road-hour.
+
+In Tableau Desktop, choose **Connect → MySQL**. Use the same host, port and
+database as the publisher (local defaults **127.0.0.1**, **3306**, and
+**weather_traffic**). Sign in with a MySQL account that can read
+`model_ab_evaluation` and select that table. A teammate connecting from another
+machine needs the reachable MySQL hostname and their own credentials.
+Use `hour_start_ny` as the timestamp and average the two absolute-error fields
+to show paired MAE in mph under the same road and date filters.
