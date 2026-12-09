@@ -1,0 +1,35 @@
+{
+  "counts": {
+    "train_rows": 629042,
+    "test_rows": 162680,
+    "links_in_test": 96,
+    "test_days": 90
+  },
+  "params": {
+    "learning_rate": 0.05,
+    "max_leaf_nodes": 63,
+    "min_samples_leaf": 100,
+    "l2_regularization": 1.0,
+    "max_iter": 2000,
+    "early_stopping": true,
+    "n_iter_no_change": 50,
+    "random_state": 0
+  },
+  "trees": {
+    "boost_h1": 575,
+    "boost_h1_noweather": 992,
+    "boost_h6": 320,
+    "boost_h6_noweather": 465,
+    "boost_h24": 279,
+    "boost_h24_noweather": 326
+  },
+  "ols_in_sample_r2_of_deviation": {
+    "model_a": 0.008821791502357956,
+    "model_b": 0.262876933159946
+  },
+  "vecm": {
+    "k_ar_diff": 2,
+    "coint_rank": 5,
+    "train_hours": 8040
+  }
+}

@@ -147,6 +147,103 @@ python -m src.bulk_load                     # 2025-10-01 .. today minus 5 days
 
 Refreshing Tableau after another pipeline run reads the updated MySQL rows. The dashboards themselves are not in this repository.
 
+## Models
+
+`src/ml/` trains and compares the models from the midpoint deck: the dry-normal
+baseline, Model A (weather regression), Model B (weather plus yesterday's
+traffic), boosted forecasters 1, 6 and 24 hours ahead, and a borough-level VECM.
+It also writes the ranked list of segments where rain costs the most time.
+
+```bash
+python -m src.ml.train --tune --cv
+python -m src.ml.predict --at "2026-11-25 17:00" --horizon 6
+```
+
+Method and assumptions: [docs/ML_MODELS.md](docs/ML_MODELS.md). Latest
+results: [reports/ml/README.md](reports/ml/README.md).
+
+### Run the Model A demo
+
+From the repo root, use the `.venv` set up above with `requirements.txt` installed.
+Copy Arsh’s `ols_models.joblib` to `outputs/ml/models/ols_models.joblib`. It must
+contain the fitted `model_a` and `normals`. Copy Arsh’s link metadata export to
+`data/cache/links.parquet`. The demo expects one row for link `4616253` with its
+road name (`link_name`), borough (`Bronx`), and `weather_point_id` of `1`.
+Internet access is required for Open-Meteo.
+
+```bash
+source .venv/bin/activate
+python -m src.ml.predict_model_a
+```
+
+The demo forecasts speed for Bronx link `4616253` at the next upcoming weekday
+at 8 a.m. New York time, skipping project holidays. It prints the predicted speed
+and the fitted dry-weather baseline in mph for comparison. It can run without
+recent NYC DOT readings.
+
+To export Model A forecasts for all supported roads in `data/cache/links.parquet`,
+use the same model bundle and run:
+
+```bash
+python -m src.ml.predict_model_a --all-roads --csv outputs/ml/model_a_forecasts.csv
+```
+
+Every row uses the same New York target time, including its UTC offset. The
+command fetches weather once per configured weather point and reports borough
+totals and any skipped roads.
+
+### Dashboard 2: publish Model A forecasts to MySQL
+
+From a fresh checkout, set up Python and copy the database settings template:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt "PyMySQL[rsa]"
+cp .env.example .env
+```
+
+In `.env`, set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and
+`MYSQL_PASSWORD` for your MySQL server. For a new local database, follow the
+[MySQL setup guide](docs/MYSQL_SETUP.md). If `dot_links` is missing or empty,
+run the traffic loader against the configured database to populate road
+metadata from NYC DOT. This example loads one week of link metadata and hourly
+traffic. Use a wider date range if more links are needed.
+
+```bash
+python -m src.bulk_load --traffic-only --start 2026-11-24 --end 2026-11-30
+```
+
+Place Arsh’s fitted bundle at `outputs/ml/models/ols_models.joblib`, then run:
+
+```bash
+python -m src.ml.predict_model_a --mysql
+```
+
+The MySQL account needs permission to read `dot_links`, create and migrate the
+forecast table, create or replace its view, and insert forecasts. The command fetches
+fresh Open-Meteo weather for the next eligible weekday at 8 a.m. New York time.
+It writes forecasts directly to MySQL without CSV, Parquet, or recent traffic
+readings.
+
+For the next 24 full hours, including overnight and weekends, run:
+
+```bash
+python -m src.ml.predict_model_a --mysql --hours 24
+```
+
+The batch starts at the next top of the hour. The command upgrades existing
+forecast tables in place, preserving earlier forecasts, and publishes each
+batch in one transaction. Omitting `--hours` keeps the weekday 8 a.m. forecast.
+
+In Tableau, connect to `vw_model_a_forecasts_current` and join road metadata on
+`link_id`. The view shows one row per scored road and target hour from the
+latest published run. Use `forecast_time_utc` to distinguish and order hours
+across daylight-saving changes and `forecast_time_ny` for local display.
+The other forecast fields are `predicted_speed_mph`, `dry_weather_baseline_mph`,
+and `generated_at_utc`.
+
 ## What is still open
 
-The course project still needs a locked research question, a regression of weather against delay or speed, an A/B comparison against a model that also uses yesterday’s traffic, three Tableau dashboards, and a recommendation. This branch stops at the joined hourly dataset.
+Three interactive Tableau dashboards, live forecast weather (Open-Meteo
+forecast API) feeding `src.ml.predict`, and the final recommendation.
